@@ -1,5 +1,6 @@
+(function () {
 // Mesin interpretasi otomatis Laporan 360°
-const { DIMENSIONS, ITEMS, THEMES, STYLES } = require('./instrument360');
+const { DIMENSIONS, ITEMS, THEMES, STYLES } = (typeof module !== 'undefined') ? require('./instrument360') : window.Instrument360;
 
 const DEFAULT_THRESHOLDS = [
   { min: 4.2, label: 'Sangat Baik' },
@@ -163,8 +164,11 @@ function interpret(target, responses, opts = {}) {
   const o3 = cleanTexts(responses.map((r) => r.answers.O3));
   const pos = countThemes(o1, THEMES.positive).map((x) => x.label);
   const dev = countThemes([...o2, ...o3], THEMES.development).map((x) => x.label);
-  for (const i of itemsDesc) { if (pos.length >= 5) break; if (!pos.includes(i.pos)) pos.push(i.pos); }
-  for (const i of itemsAsc) { if (dev.length >= 5) break; if (!dev.includes(i.neg)) dev.push(i.neg); }
+  // isi kekurangan tema dari butir skor tertinggi/terendah, hindari tema yang mirip
+  const key2 = (t) => t.toLowerCase().split(/\s+/)[0];
+  const similar = (arr, t) => arr.some((x) => key2(x) === key2(t) || x.toLowerCase().includes(t.toLowerCase()) || t.toLowerCase().includes(x.toLowerCase()));
+  for (const i of itemsDesc) { if (pos.length >= 5) break; if (!similar(pos, i.pos)) pos.push(i.pos); }
+  for (const i of itemsAsc) { if (dev.length >= 5) break; if (!similar(dev, i.neg)) dev.push(i.neg); }
   const voice = { positive: pos.slice(0, 5), development: dev.slice(0, 5) };
 
   // ---- Development Plan 90 hari
@@ -198,4 +202,6 @@ function interpret(target, responses, opts = {}) {
   };
 }
 
-module.exports = { interpret, statusOf, DEFAULT_THRESHOLDS, fmt };
+const Interpret360 = { interpret, statusOf, DEFAULT_THRESHOLDS, fmt };
+if (typeof module !== 'undefined') module.exports = Interpret360; else window.Interpret360 = Interpret360;
+})();

@@ -1,6 +1,6 @@
 /* Aplikasi Survei Kepuasan Karyawan – Frontend (vanilla JS, tanpa build) */
 const $app = document.getElementById('app');
-const S = { me: null, company: '', periodId: localStorage.getItem('periodId') || '', periods: [], charts: [] };
+const S = { me: null, token: localStorage.getItem('token') || '', company: '', periodId: localStorage.getItem('periodId') || '', periods: [], charts: [] };
 
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const num = (n, d = 2) => (n == null ? '-' : Number(n).toFixed(d).replace('.', ','));
@@ -11,12 +11,24 @@ function toast(msg, err) {
   document.getElementById('toast').appendChild(el);
   setTimeout(() => el.remove(), 3500);
 }
-async function api(method, url, body) {
-  const r = await fetch(url, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
-  const j = await r.json().catch(() => ({}));
-  if (r.status === 401 && !url.includes('/login')) { S.me = null; location.hash = '#/login'; throw new Error(j.error || 'Silakan login'); }
-  if (!r.ok) throw new Error(j.error || 'Terjadi kesalahan');
+// Semua komunikasi ke backend Google Apps Script (lihat config.js)
+async function api(action, data) {
+  if (!window.CONFIG || !CONFIG.API_URL || CONFIG.API_URL.includes('PASTE')) throw new Error('URL backend belum diisi di config.js');
+  let r;
+  try {
+    // Content-Type text/plain supaya tidak kena blokir CORS Apps Script
+    r = await fetch(CONFIG.API_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(Object.assign({ action, token: S.token }, data || {})) });
+  } catch (e) { throw new Error('Tidak bisa terhubung ke server. Cek koneksi internet / URL backend.'); }
+  const j = await r.json().catch(() => ({ error: 'Respon server tidak valid' }));
+  if (j.authError) { S.me = null; S.token = ''; localStorage.removeItem('token'); if (action !== 'me') location.hash = '#/login'; throw new Error(j.error); }
+  if (j.error) throw new Error(j.error);
   return j;
+}
+function busy(on, text) {
+  let el = document.getElementById('busy');
+  if (!on) { if (el) el.remove(); return; }
+  if (!el) { el = document.createElement('div'); el.id = 'busy'; el.className = 'modal-bg'; document.body.appendChild(el); }
+  el.innerHTML = `<div class="modal center" style="max-width:320px"><div class="spinner" style="margin:0 auto 10px"></div>${esc(text || 'Memproses...')}</div>`;
 }
 const go = (h) => { location.hash = h; };
 function statusBadge(s) {
@@ -42,7 +54,7 @@ function topbar() {
 }
 function bindTop() {
   const b = document.getElementById('logout');
-  if (b) b.onclick = async () => { await api('POST', '/api/logout'); S.me = null; go('#/login'); };
+  if (b) b.onclick = async () => { try { await api('logout'); } catch (e) { /* abaikan */ } S.me = null; S.token = ''; localStorage.removeItem('token'); go('#/login'); };
 }
 const ADMIN_MENU = [
   ['sec', 'Monitoring'], ['dashboard', 'Dashboard'], ['status', 'Status Pengisian'], ['360', 'Laporan 360°'],
@@ -51,7 +63,7 @@ const ADMIN_MENU = [
 ];
 async function adminShell(active, needPeriod = true) {
   if (!S.periods.length || needPeriod) {
-    const j = await api('GET', '/api/admin/periods');
+    const j = await api('listPeriods');
     S.periods = j.periods;
     S.modules = j.modules;
   }
@@ -77,7 +89,7 @@ function viewLogin() {
     e.preventDefault();
     const fd = Object.fromEntries(new FormData(e.target));
     try {
-      await api('POST', '/api/login', fd);
+      const lj = await api('login', fd); S.token = lj.token; localStorage.setItem('token', lj.token);
       await loadMe();
       go(S.me.mustChange ? '#/password' : S.me.role === 'admin' ? '#/admin/dashboard' : '#/home');
     } catch (er) { toast(er.message, 1); }
@@ -95,7 +107,7 @@ function viewPassword() {
     e.preventDefault();
     const fd = Object.fromEntries(new FormData(e.target));
     if (fd.newPassword !== fd.again) return toast('Ulangi password tidak sama', 1);
-    try { await api('POST', '/api/change-password', fd); S.me.mustChange = false; toast('Password berhasil diganti'); go('#/'); } catch (er) { toast(er.message, 1); }
+    try { await api('changePassword', fd); S.me.mustChange = false; toast('Password berhasil diganti'); go('#/'); } catch (er) { toast(er.message, 1); }
   };
 }
 
@@ -103,7 +115,7 @@ function viewPassword() {
 async function viewHome() {
   $app.innerHTML = topbar() + `<div class="wrap" id="main"><div class="spinner"></div></div>`;
   bindTop();
-  const j = await api('GET', '/api/my/tasks');
+  const j = await api('myTasks');
   const m = document.getElementById('main');
   if (!j.periods.length) { m.innerHTML = `<div class="card center"><h2>Belum ada survei yang dibuka</h2><p class="muted">Silakan cek kembali nanti.</p></div>`; return; }
   m.innerHTML = `<h1>Halo, ${esc(S.me.nickname || S.me.name)} 👋</h1><p class="muted">Jawaban Anda bersifat <b>rahasia & anonim</b>. Hasil hanya ditampilkan dalam bentuk rekap.</p>` +
@@ -159,7 +171,7 @@ function checkMissing(form) {
 async function viewSurvey(pid, mid) {
   $app.innerHTML = topbar() + `<div class="wrap" id="main"><div class="spinner"></div></div>`;
   bindTop();
-  const j = await api('GET', `/api/survey/${pid}/${mid}`);
+  const j = await api('getSurvey', { periodId: pid, moduleId: mid });
   const m = document.getElementById('main');
   if (j.done) { m.innerHTML = `<div class="card center"><h2>Terima kasih 🙏</h2><p>Anda sudah mengisi ${esc(j.module.name)}.</p><a class="btn" href="#/home">Kembali</a></div>`; return; }
   let cat = null, no = 0;
@@ -181,7 +193,7 @@ async function viewSurvey(pid, mid) {
     e.preventDefault();
     if (checkMissing(f)) return;
     try {
-      await api('POST', `/api/survey/${pid}/${mid}`, { answers: Object.fromEntries(new FormData(f)) });
+      await api('submitSurvey', { periodId: pid, moduleId: mid, answers: Object.fromEntries(new FormData(f)) });
       localStorage.removeItem(draftKey(`${pid}:${mid}`));
       m.innerHTML = `<div class="card center"><h2>Terima kasih 🙏</h2><p>Jawaban Anda sudah terkirim.</p><a class="btn" href="#/home">Kembali ke Beranda</a></div>`;
       window.scrollTo(0, 0);
@@ -191,7 +203,7 @@ async function viewSurvey(pid, mid) {
 async function view360(aid) {
   $app.innerHTML = topbar() + `<div class="wrap" id="main"><div class="spinner"></div></div>`;
   bindTop();
-  const [a, ins] = await Promise.all([api('GET', `/api/360/assignment/${aid}`), api('GET', '/api/360/instrument')]);
+  const [a, ins] = await [await api('getAssignment', { id: aid }), instrumentForForm()];
   const m = document.getElementById('main');
   if (a.done) { m.innerHTML = `<div class="card center"><h2>Terima kasih 🙏</h2><p>Penilaian untuk ${esc(a.target.name)} sudah terkirim.</p><a class="btn" href="#/home">Kembali</a></div>`; return; }
   const labels = ins.scale.map((s) => s.label);
@@ -210,7 +222,7 @@ async function view360(aid) {
     e.preventDefault();
     if (checkMissing(f)) return;
     try {
-      await api('POST', `/api/360/assignment/${aid}`, { answers: Object.fromEntries(new FormData(f)) });
+      await api('submit360', { id: aid, answers: Object.fromEntries(new FormData(f)) });
       localStorage.removeItem(draftKey('360:' + aid));
       m.innerHTML = `<div class="card center"><h2>Terima kasih 🙏</h2><p>Penilaian Anda sudah terkirim secara anonim.</p><a class="btn" href="#/home">Kembali ke Beranda</a></div>`;
       window.scrollTo(0, 0);
@@ -222,18 +234,18 @@ async function view360(aid) {
 async function adDashboard() {
   const m = await adminShell('dashboard');
   if (!S.periodId) return noPeriod(m);
-  const j = await api('GET', `/api/admin/periods/${S.periodId}/dashboard`);
+  const j = await api('dashboard', { periodId: S.periodId });
   killCharts();
   const e = j.e360;
   m.innerHTML = `<div class="row"><div class="grow"><h1>Dashboard</h1><p class="muted">Periode ${esc(j.period.name)} · ${j.period.status === 'open' ? '<span class="badge b-ok">Dibuka</span>' : '<span class="badge b-mut">Ditutup</span>'}</p></div>
-    <a class="btn ghost" href="/api/admin/periods/${S.periodId}/export/status">⬇ Status Pengisian (Excel)</a></div>
+    <button class="btn ghost" data-dl="status">⬇ Status Pengisian (Excel)</button></div>
     <div class="grid g4">
       ${j.modules.map((x) => `<div class="kpi"><div class="l">Partisipasi Survei ${esc(x.id)}</div><div class="v">${num(x.participation, 0)}%</div><div class="bar"><i style="width:${x.participation}%"></i></div><div class="muted small">${x.filled} dari ${x.eligible} karyawan</div></div>
         <div class="kpi"><div class="l">Indeks Kepuasan ${esc(x.id)} (1–5)</div><div class="v">${num(x.index)}</div><div class="muted small">${x.satisfied == null ? '-' : num(x.satisfied, 0) + '% jawaban puas (skor 4–5)'}</div></div>`).join('')}
       ${e.enabled ? `<div class="kpi"><div class="l">Penilaian 360° Masuk</div><div class="v">${e.done}/${e.assigned}</div><div class="bar"><i style="width:${e.assigned ? (e.done / e.assigned) * 100 : 0}%"></i></div><div class="muted small">${e.targets.length} atasan dinilai</div></div>` : ''}
     </div>
     ${j.pending.length ? `<div class="card" style="margin-top:14px"><b>Wadah modul berikutnya:</b> ${j.pending.map((p) => `<span class="badge b-mut">${esc(p.name)} – ${p.active ? 'aktif, belum dipasang di periode ini' : p.questionCount ? 'siap, belum diaktifkan' : 'segera hadir (belum ada pertanyaan)'}</span>`).join(' ')} <a href="#/admin/modules" class="small">Kelola modul →</a></div>` : ''}
-    ${j.modules.map((x) => `<div class="card" style="margin-top:14px"><div class="row"><h2 class="grow" style="margin:0">${esc(x.name)}</h2><a class="btn ghost sm" href="/api/admin/periods/${S.periodId}/export/module/${x.id}">⬇ Download Hasil (Excel)</a></div>
+    ${j.modules.map((x) => `<div class="card" style="margin-top:14px"><div class="row"><h2 class="grow" style="margin:0">${esc(x.name)}</h2><button class="btn ghost sm" data-dl="module" data-mid="${x.id}">⬇ Download Hasil (Excel)</button></div>
       <div class="grid g2" style="margin-top:12px"><div><h3>Rata-rata per Kategori</h3><canvas id="cat_${x.id}" height="230"></canvas></div><div><h3>Partisipasi per Departemen</h3><canvas id="dep_${x.id}" height="230"></canvas></div></div>
       <h3>Detail per Pertanyaan</h3><div class="tw" style="max-height:420px"><table class="t"><tr><th>Kode</th><th>Pertanyaan</th><th>Rata-rata</th><th>% Puas</th><th>n</th></tr>
       ${x.questions.map((q) => `<tr><td>${q.id}</td><td>${esc(q.text)}<div class="muted small">${esc(q.category)}</div></td><td><b>${num(q.avg)}</b></td><td>${q.satisfied == null ? '-' : num(q.satisfied, 0) + '%'}</td><td>${q.n}</td></tr>`).join('')}</table></div>
@@ -252,8 +264,8 @@ async function adDashboard() {
 async function adStatus() {
   const m = await adminShell('status');
   if (!S.periodId) return noPeriod(m);
-  const j = await api('GET', `/api/admin/periods/${S.periodId}/status`);
-  m.innerHTML = `<div class="row"><h1 class="grow">Status Pengisian</h1><a class="btn ghost" href="/api/admin/periods/${S.periodId}/export/status">⬇ Download Excel</a></div>
+  const j = await api('status', { periodId: S.periodId });
+  m.innerHTML = `<div class="row"><h1 class="grow">Status Pengisian</h1><button class="btn ghost" data-dl="status">⬇ Download Excel</button></div>
     <div class="row" style="margin:10px 0"><input id="q" placeholder="Cari nama / NIK / departemen..." style="max-width:320px">
     <select id="flt" style="max-width:240px"><option value="">Semua</option><option value="belum">Belum lengkap</option><option value="sudah">Sudah lengkap</option></select><span class="muted small" id="cnt"></span></div>
     <div class="tw"><table class="t" id="tb"></table></div>`;
@@ -280,23 +292,24 @@ async function adStatus() {
 async function ad360() {
   const m = await adminShell('360');
   if (!S.periodId) return noPeriod(m);
-  const j = await api('GET', `/api/admin/periods/${S.periodId}/360`);
+  const j = await api('list360', { periodId: S.periodId });
   m.innerHTML = `<div class="row"><div class="grow"><h1>Laporan 360° (Supervisor ke atas)</h1><p class="muted">Laporan & interpretasi dibuat otomatis dari jawaban bawahan. Minimal evaluator disarankan: ${j.minEvaluators}.</p></div>
-    <a class="btn ghost" href="/api/admin/periods/${S.periodId}/export/360">⬇ Rekap 360 (Excel)</a></div>
+    <button class="btn ghost" data-dl="r360">⬇ Rekap 360 (Excel)</button></div>
     ${j.targets.length ? `<div class="tw"><table class="t"><tr><th>Nama</th><th>Jabatan</th><th>Departemen</th><th>Evaluator</th><th>Skor</th><th>Aksi</th></tr>
     ${j.targets.map((t) => `<tr><td><b>${esc(t.name)}</b><div class="muted small">${esc(t.level)}</div></td><td>${esc(t.position)}</td><td>${esc(t.department)}</td>
       <td><span class="badge ${t.done >= j.minEvaluators ? 'b-ok' : t.done ? 'b-warn' : 'b-mut'}">${t.done}/${t.assigned}</span></td><td>${num(t.overall)}</td>
-      <td class="row gap8">${t.done ? `<a class="btn sm ghost" href="#/admin/360/${t.id}">Lihat</a><a class="btn sm" href="/api/admin/periods/${S.periodId}/360/${t.id}/pdf">⬇ PDF</a>` : '<span class="muted small">Belum ada penilaian</span>'}</td></tr>`).join('')}</table></div>`
+      <td class="row gap8">${t.done ? `<a class="btn sm ghost" href="#/admin/360/${t.id}">Lihat</a><button class="btn sm" data-dl="pdf" data-tid="${t.id}">⬇ PDF</button>` : '<span class="muted small">Belum ada penilaian</span>'}</td></tr>`).join('')}</table></div>`
     : `<div class="card center"><p class="muted">Belum ada atasan yang dinilai di periode ini. Atur di <a href="#/admin/assignments">Penugasan 360°</a>.</p></div>`}`;
 }
 async function ad360Detail(tid) {
   const m = await adminShell('360', false);
-  const j = await api('GET', `/api/admin/periods/${S.periodId}/360/${tid}`);
-  const r = j.report;
+  const raw = await api('report360', { periodId: S.periodId, targetId: tid });
+  const j = { minEvaluators: raw.minEvaluators };
+  const r = buildReport(raw);
   const li = (arr) => `<ul>${arr.map((x) => `<li>${x.title ? `<b>${esc(x.title)}</b> – ` : ''}${esc(x.desc || x)}</li>`).join('')}</ul>`;
   m.innerHTML = `<a href="#/admin/360" class="small">← Daftar laporan</a>
   <div class="row"><div class="grow"><h1>${esc(r.target.name)}</h1><p class="muted">${esc(r.target.position)} · ${esc(r.target.periodName)} · ${r.n} evaluator (${r.relations.map((x) => `${esc(x.relation)}: ${x.n}`).join(', ')})</p></div>
-  <a class="btn" href="/api/admin/periods/${S.periodId}/360/${tid}/pdf">⬇ Download PDF</a></div>
+  <button class="btn" data-dl="pdf" data-tid="${tid}">⬇ Download PDF</button></div>
   ${r.n < j.minEvaluators ? `<div class="card" style="background:var(--warn-l);border-color:#fcd34d;margin-bottom:12px">⚠ Evaluator baru ${r.n} (minimal disarankan ${j.minEvaluators}). Interpretasi masih bisa berubah dan anonimitas penilai kurang terjaga.</div>` : ''}
   <div class="card rep">
     <div class="row"><div class="kpi grow"><div class="l">Skor keseluruhan</div><div class="v">${num(r.overall)}</div>${statusBadge(r.overallStatus)}</div>
@@ -348,7 +361,7 @@ async function adPeriods() {
       const fd = new FormData(e.target);
       const body = { name: fd.get('name'), start: fd.get('start'), end: fd.get('end'), modules: fd.getAll('mod'), enable360: !!fd.get('e360') };
       try {
-        const r = p.id ? await api('PUT', '/api/admin/periods/' + p.id, body) : await api('POST', '/api/admin/periods', body);
+        const r = await api('savePeriod', { period: Object.assign({ id: p.id }, body) });
         S.periodId = r.period.id;
         md.remove(); toast('Periode tersimpan'); adPeriods();
       } catch (er) { toast(er.message, 1); }
@@ -358,18 +371,18 @@ async function adPeriods() {
   m.querySelectorAll('[data-edit]').forEach((b) => (b.onclick = () => form(S.periods.find((p) => p.id === b.dataset.edit))));
   m.querySelectorAll('[data-tog]').forEach((b) => (b.onclick = async () => {
     const p = S.periods.find((x) => x.id === b.dataset.tog);
-    await api('PUT', '/api/admin/periods/' + p.id, { status: p.status === 'open' ? 'closed' : 'open' }); adPeriods();
+    await api('savePeriod', { period: { id: p.id, status: p.status === 'open' ? 'closed' : 'open' } }); adPeriods();
   }));
   m.querySelectorAll('[data-del]').forEach((b) => (b.onclick = async () => {
     if (!confirm('Hapus periode ini?')) return;
-    try { await api('DELETE', '/api/admin/periods/' + b.dataset.del); toast('Periode dihapus'); adPeriods(); } catch (er) { toast(er.message, 1); }
+    try { await api('deletePeriod', { id: b.dataset.del }); toast('Periode dihapus'); adPeriods(); } catch (er) { toast(er.message, 1); }
   }));
 }
 
 // ================= ADMIN: MODUL =================
 async function adModules(mid) {
   const m = await adminShell('modules', false);
-  const j = await api('GET', '/api/admin/modules');
+  const j = await api('listModules');
   const cur = j.modules.find((x) => x.id === mid) || j.modules[0];
   m.innerHTML = `<h1>Modul & Pertanyaan</h1><p class="muted">HR sudah berisi draft pertanyaan. GA & IT sudah disiapkan "wadahnya" – tinggal isi pertanyaan lalu aktifkan.</p>
   <div class="tabs">${j.modules.map((x) => `<a href="#/admin/modules/${x.id}" class="${x.id === cur.id ? 'on' : ''}">${esc(x.name)} ${x.active ? '✅' : '⏳'}</a>`).join('')}</div>
@@ -391,7 +404,7 @@ async function adModules(mid) {
   document.getElementById('addq').onclick = () => { qs.push({ category: qs.length ? qs[qs.length - 1].category : 'Umum', text: '', type: 'likert' }); draw(); };
   document.getElementById('saveq').onclick = async () => {
     try {
-      await api('PUT', '/api/admin/modules/' + cur.id, { name: document.getElementById('mn').value, description: document.getElementById('md').value, questions: qs, active: document.getElementById('ma').checked });
+      await api('saveModule', { module: { id: cur.id, name: document.getElementById('mn').value, description: document.getElementById('md').value, questions: qs, active: document.getElementById('ma').checked } });
       toast('Modul tersimpan'); adModules(cur.id);
     } catch (er) { toast(er.message, 1); }
   };
@@ -401,7 +414,7 @@ async function adModules(mid) {
 async function adAssignments() {
   const m = await adminShell('assignments');
   if (!S.periodId) return noPeriod(m);
-  const [j, u] = await Promise.all([api('GET', `/api/admin/periods/${S.periodId}/assignments`), api('GET', '/api/admin/users')]);
+  const [j, u] = await Promise.all([api('listAssignments', { periodId: S.periodId }), api('listUsers')]);
   const users = u.users.filter((x) => x.active && x.role === 'user').sort((a, b) => a.name.localeCompare(b.name));
   const leaders = users.filter((x) => u.levels.indexOf(x.level) >= 1);
   m.innerHTML = `<div class="row"><div class="grow"><h1>Penugasan 360°</h1><p class="muted">Siapa menilai siapa. Otomatis: setiap karyawan menilai atasan langsungnya (level Supervisor ke atas). Bisa ditambah manual (misal rekan kerja).</p></div>
@@ -415,11 +428,11 @@ async function adAssignments() {
     document.getElementById('tb').innerHTML = `<tr><th>Atasan yang dinilai</th><th>Penilai</th><th>Hubungan</th><th>Status</th><th></th></tr>` + rows.map((a) =>
       `<tr><td><b>${esc(a.target?.name)}</b><div class="muted small">${esc(a.target?.position)}</div></td><td>${esc(a.evaluator?.name)}<div class="muted small">${esc(a.evaluator?.department)}</div></td><td>${esc(a.relation)}${a.auto ? ' <span class="badge b-mut">auto</span>' : ''}</td>
       <td>${a.status === 'done' ? '<span class="badge b-ok">Sudah</span>' : '<span class="badge b-warn">Belum</span>'}</td><td>${a.status === 'done' ? '' : `<button class="btn sm danger" data-del="${a.id}">Hapus</button>`}</td></tr>`).join('');
-    document.querySelectorAll('[data-del]').forEach((b) => (b.onclick = async () => { await api('DELETE', '/api/admin/assignments/' + b.dataset.del); adAssignments(); }));
+    document.querySelectorAll('[data-del]').forEach((b) => (b.onclick = async () => { await api('deleteAssignment', { id: b.dataset.del }); adAssignments(); }));
   };
   document.getElementById('q').oninput = draw;
   draw();
-  document.getElementById('gen').onclick = async () => { const r = await api('POST', `/api/admin/periods/${S.periodId}/assignments/generate`); toast(`${r.added} penugasan baru ditambahkan`); adAssignments(); };
+  document.getElementById('gen').onclick = async () => { const r = await api('generateAssignments', { periodId: S.periodId }); toast(`${r.added} penugasan baru ditambahkan`); adAssignments(); };
   document.getElementById('add').onclick = () => {
     const md = modal(`<h2>Tambah Penugasan</h2><form id="af"><label class="f">Atasan yang dinilai</label><select name="targetId" required>${leaders.map((x) => `<option value="${x.id}">${esc(x.name)} – ${esc(x.position)}</option>`).join('')}</select>
       <label class="f">Penilai</label><select name="evaluatorId" required>${users.map((x) => `<option value="${x.id}">${esc(x.name)} – ${esc(x.department)}</option>`).join('')}</select>
@@ -428,7 +441,7 @@ async function adAssignments() {
     md.querySelector('#cx').onclick = () => md.remove();
     md.querySelector('#af').onsubmit = async (e) => {
       e.preventDefault();
-      try { await api('POST', `/api/admin/periods/${S.periodId}/assignments`, Object.fromEntries(new FormData(e.target))); md.remove(); toast('Ditambahkan'); adAssignments(); } catch (er) { toast(er.message, 1); }
+      try { await api('addAssignment', Object.assign({ periodId: S.periodId }, Object.fromEntries(new FormData(e.target)))); md.remove(); toast('Ditambahkan'); adAssignments(); } catch (er) { toast(er.message, 1); }
     };
   };
 }
@@ -436,10 +449,10 @@ async function adAssignments() {
 // ================= ADMIN: KARYAWAN =================
 async function adUsers() {
   const m = await adminShell('users', false);
-  const j = await api('GET', '/api/admin/users');
+  const j = await api('listUsers');
   const byId = Object.fromEntries(j.users.map((x) => [x.id, x]));
   m.innerHTML = `<div class="row"><div class="grow"><h1>Data Karyawan</h1><p class="muted">Login karyawan pakai NIK, password awal = NIK.</p></div>
-    <a class="btn ghost" href="/api/admin/users/template">⬇ Template Excel</a><label class="btn ghost" style="cursor:pointer">⬆ Import Excel<input type="file" id="imp" accept=".xlsx" hidden></label><button class="btn" id="add">+ Tambah</button></div>
+    <button class="btn ghost" data-dl="template">⬇ Template Excel</button><label class="btn ghost" style="cursor:pointer">⬆ Import Excel<input type="file" id="imp" accept=".xlsx" hidden></label><button class="btn" id="add">+ Tambah</button></div>
     <input id="q" placeholder="Cari nama / NIK / departemen..." style="max-width:320px;margin-bottom:10px"> <span class="muted small" id="cnt"></span>
     <div class="tw"><table class="t" id="tb"></table></div>`;
   const draw = () => {
@@ -451,8 +464,8 @@ async function adUsers() {
       <td>${x.role === 'admin' ? '<span class="badge b-info">Admin</span>' : 'Karyawan'}</td><td>${x.active ? '<span class="badge b-ok">Aktif</span>' : '<span class="badge b-mut">Nonaktif</span>'}</td>
       <td class="row gap8"><button class="btn sm ghost" data-e="${x.id}">Ubah</button><button class="btn sm ghost" data-r="${x.id}">Reset PW</button><button class="btn sm danger" data-d="${x.id}">Hapus</button></td></tr>`).join('');
     m.querySelectorAll('[data-e]').forEach((b) => (b.onclick = () => form(byId[b.dataset.e])));
-    m.querySelectorAll('[data-r]').forEach((b) => (b.onclick = async () => { if (!confirm('Reset password ke NIK?')) return; const r = await api('POST', `/api/admin/users/${b.dataset.r}/reset-password`); toast(r.message); }));
-    m.querySelectorAll('[data-d]').forEach((b) => (b.onclick = async () => { if (!confirm('Hapus karyawan ini?')) return; try { await api('DELETE', '/api/admin/users/' + b.dataset.d); toast('Dihapus'); adUsers(); } catch (er) { toast(er.message, 1); } }));
+    m.querySelectorAll('[data-r]').forEach((b) => (b.onclick = async () => { if (!confirm('Reset password ke NIK?')) return; const r = await api('resetPassword', { id: b.dataset.r }); toast(r.message); }));
+    m.querySelectorAll('[data-d]').forEach((b) => (b.onclick = async () => { if (!confirm('Hapus karyawan ini?')) return; try { await api('deleteUser', { id: b.dataset.d }); toast('Dihapus'); adUsers(); } catch (er) { toast(er.message, 1); } }));
   };
   const form = (x = {}) => {
     const md = modal(`<h2>${x.id ? 'Ubah' : 'Tambah'} Karyawan</h2><form id="uf"><div class="grid g2" style="gap:0 12px">
@@ -470,7 +483,7 @@ async function adUsers() {
       e.preventDefault();
       const b = Object.fromEntries(new FormData(e.target));
       b.active = b.active === '1';
-      try { x.id ? await api('PUT', '/api/admin/users/' + x.id, b) : await api('POST', '/api/admin/users', b); md.remove(); toast('Tersimpan'); adUsers(); } catch (er) { toast(er.message, 1); }
+      try { await api('saveUser', { user: Object.assign({ id: x.id }, b) }); md.remove(); toast('Tersimpan'); adUsers(); } catch (er) { toast(er.message, 1); }
     };
   };
   document.getElementById('add').onclick = () => form();
@@ -478,12 +491,16 @@ async function adUsers() {
   document.getElementById('imp').onchange = async (e) => {
     const f = e.target.files[0];
     if (!f) return;
-    const b64 = await new Promise((res) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1]); r.readAsDataURL(f); });
     try {
-      const r = await api('POST', '/api/admin/users/import', { fileBase64: b64 });
+      const rows = await readUserExcel(f);
+      if (!rows.length) throw new Error('Tidak ada baris data. Gunakan template Excel.');
+      busy(true, `Mengimpor ${rows.length} karyawan...`);
+      const r = await api('importUsers', { rows });
+      busy(false);
       modal(`<h2>Hasil Import</h2><p>✅ Baru: <b>${r.created}</b> · Diperbarui: <b>${r.updated}</b></p>${r.errors.length ? `<p><b>Catatan (${r.errors.length}):</b></p><ul class="small">${r.errors.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}<button class="btn" onclick="this.closest('.modal-bg').remove()">OK</button>`);
       adUsers();
-    } catch (er) { toast(er.message, 1); }
+    } catch (er) { busy(false); toast(er.message, 1); }
+    e.target.value = '';
   };
   draw();
 }
@@ -491,7 +508,7 @@ async function adUsers() {
 // ================= ADMIN: PENGATURAN =================
 async function adSettings() {
   const m = await adminShell('settings', false);
-  const j = await api('GET', '/api/admin/settings');
+  const j = await api('getSettings');
   const s = j.settings;
   m.innerHTML = `<h1>Pengaturan</h1><form class="card" id="sf" style="max-width:640px">
     <label class="f">Nama perusahaan (tampil di laporan)</label><input name="company" value="${esc(s.company)}">
@@ -504,18 +521,19 @@ async function adSettings() {
     e.preventDefault();
     const fd = Object.fromEntries(new FormData(e.target));
     const thresholds = s.thresholds.map((_, i) => ({ label: fd['tl' + i], min: Number(fd['tm' + i]) }));
-    try { await api('PUT', '/api/admin/settings', { company: fd.company, minEvaluators: fd.minEvaluators, minLevel360: fd.minLevel360, thresholds }); toast('Pengaturan tersimpan'); S.company = fd.company; } catch (er) { toast(er.message, 1); }
+    try { await api('saveSettings', { settings: { company: fd.company, minEvaluators: fd.minEvaluators, minLevel360: fd.minLevel360, thresholds } }); toast('Pengaturan tersimpan'); S.company = fd.company; } catch (er) { toast(er.message, 1); }
   };
 }
 
 // ================= ROUTER =================
 async function loadMe() {
-  try { const j = await api('GET', '/api/me'); S.me = j.user; S.company = j.company; } catch { S.me = null; }
+  if (!S.token) { S.me = null; return; }
+  try { const j = await api('me'); S.me = j.user; S.company = j.company; } catch { S.me = null; }
 }
 async function route() {
   killCharts();
   const h = location.hash.replace(/^#\/?/, '').split('/');
-  if (!S.me) await loadMe();
+  if (!S.me) { $app.innerHTML = '<div class="center-page"><div class="spinner"></div></div>'; await loadMe(); }
   if (!S.me) return viewLogin();
   if (h[0] === 'login') return go(S.me.role === 'admin' ? '#/admin/dashboard' : '#/home');
   if (S.me.mustChange && h[0] !== 'password') return go('#/password');
@@ -540,3 +558,94 @@ async function route() {
 }
 window.addEventListener('hashchange', route);
 route();
+
+// ================= HELPER 360, EXCEL & PDF (diproses di browser) =================
+function instrumentForForm() {
+  const I = window.Instrument360;
+  return { scale: I.SCALE, dimensions: I.DIMENSIONS.map(({ key, name, nameId }) => ({ key, name, nameId })), items: I.ITEMS.map(({ id, dim, text }) => ({ id, dim, text })), open: I.OPEN_QUESTIONS };
+}
+function buildReport(raw) {
+  return Interpret360.interpret(raw.target, raw.responses || [], { thresholds: raw.thresholds });
+}
+const safeName = (s) => String(s).replace(/[\\/:*?"<>|]/g, ' ').replace(/\s+/g, ' ').trim();
+function saveWb(sheets, filename) {
+  const wb = XLSX.utils.book_new();
+  sheets.forEach(([name, rows, widths]) => {
+    const ws = XLSX.utils.aoa_to_sheet(rows);
+    if (widths) ws['!cols'] = widths.map((w) => ({ wch: w }));
+    XLSX.utils.book_append_sheet(wb, ws, name.slice(0, 31));
+  });
+  XLSX.writeFile(wb, safeName(filename));
+}
+async function readUserExcel(file) {
+  const buf = await file.arrayBuffer();
+  const wb = XLSX.read(buf, { type: 'array' });
+  const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: '', raw: false });
+  const key = (o, name) => { const k = Object.keys(o).find((x) => x.trim().toLowerCase() === name.toLowerCase()); return k ? String(o[k]).trim() : ''; };
+  if (rows.length && (!Object.keys(rows[0]).some((k) => k.trim().toLowerCase() === 'nik') || !Object.keys(rows[0]).some((k) => k.trim().toLowerCase() === 'nama lengkap')))
+    throw new Error('Kolom wajib "NIK" dan "Nama Lengkap" tidak ditemukan. Gunakan template.');
+  return rows.map((o) => ({ nik: key(o, 'NIK'), name: key(o, 'Nama Lengkap'), nickname: key(o, 'Nama Panggilan'), email: key(o, 'Email'), department: key(o, 'Departemen'),
+    position: key(o, 'Jabatan'), level: key(o, 'Level'), managerNik: key(o, 'NIK Atasan'), role: key(o, 'Role') })).filter((r) => r.nik);
+}
+const periodName = () => (S.periods.find((p) => p.id === S.periodId) || {}).name || '';
+const DL = {
+  async template() {
+    saveWb([
+      ['Karyawan', [['NIK', 'Nama Lengkap', 'Nama Panggilan', 'Email', 'Departemen', 'Jabatan', 'Level', 'NIK Atasan', 'Role'],
+        ['1001', 'Contoh Nama Atasan', 'Contoh', '', 'Laboratorium', 'Supervisor Laboratorium', 'Supervisor', '', 'user'],
+        ['1002', 'Contoh Nama Staf', 'Staf', '', 'Laboratorium', 'Analis', 'Staff', '1001', 'user']], [12, 28, 16, 24, 20, 26, 12, 12, 8]],
+      ['Petunjuk', [['Level diisi salah satu: Staff, Supervisor, Manager, Direktur'], ['NIK Atasan = NIK atasan langsung (dipakai untuk penugasan 360° otomatis)'],
+        ['Role: user (pengisi survei) atau admin'], ['Password awal = NIK, karyawan wajib ganti saat login pertama'], ['Jika NIK sudah ada, data karyawan akan diperbarui'],
+        ['Format kolom NIK sebaiknya Text agar angka 0 di depan tidak hilang']], [90]],
+    ], 'Template Import Karyawan.xlsx');
+  },
+  async status() {
+    const j = await api('status', { periodId: S.periodId });
+    saveWb([['Status Pengisian', [['NIK', 'Nama', 'Departemen', 'Jabatan', 'Level', 'Atasan', ...j.modules.map((m) => 'Survei ' + m.id), 'Penilaian 360 (selesai/total)', 'Belum menilai'],
+      ...j.rows.map((r) => [r.nik, r.name, r.department, r.position, r.level, r.manager, ...j.modules.map((m) => (r.surveys[m.id] ? 'Sudah' : 'Belum')),
+        r.e360.assigned ? `${r.e360.done}/${r.e360.assigned}` : '-', r.e360.pendingTargets.join(', ')])], [12, 26, 18, 22, 12, 22, 12, 14, 40]]],
+    `Status Pengisian ${periodName()}.xlsx`);
+  },
+  async module(el) {
+    const mid = el.dataset.mid;
+    const [d, rs, mods] = await Promise.all([api('dashboard', { periodId: S.periodId }), api('moduleResponses', { periodId: S.periodId, moduleId: mid }), api('listModules')]);
+    const st = d.modules.find((x) => x.id === mid);
+    const m = mods.modules.find((x) => x.id === mid);
+    saveWb([
+      ['Ringkasan', [['Indikator', 'Nilai'], ['Periode', d.period.name], ['Modul', m.name], ['Jumlah karyawan (target)', st.eligible], ['Jumlah responden', st.filled],
+        ['Partisipasi (%)', st.participation], ['Indeks kepuasan (1-5)', st.index], ['% jawaban puas (skor 4-5)', st.satisfied], [], ['Kategori', 'Rata-rata'],
+        ...st.categories.map((c) => [c.category, c.avg])], [40, 22]],
+      ['Per Pertanyaan', [['Kode', 'Kategori', 'Pertanyaan', 'Rata-rata', 'Jumlah Jawaban', 'Skor 1', 'Skor 2', 'Skor 3', 'Skor 4', 'Skor 5', '% Puas'],
+        ...st.questions.map((q) => [q.id, q.category, q.text, q.avg, q.n, ...q.dist, q.satisfied])], [6, 26, 70, 10, 10, 7, 7, 7, 7, 7, 8]],
+      ['Per Departemen', [['Departemen', 'Jumlah Karyawan', 'Sudah Mengisi', 'Rata-rata'], ...st.departments.map((x) => [x.department, x.eligible, x.filled, x.avg])], [30, 16, 14, 10]],
+      ['Jawaban (Anonim)', [['No', 'Departemen', 'Level', 'Waktu Kirim', ...m.questions.map((q) => `${q.id}. ${q.text}`)],
+        ...rs.responses.map((r, i) => [i + 1, r.department, r.level, new Date(r.submittedAt).toLocaleString('id-ID'), ...m.questions.map((q) => (r.answers || {})[q.id] ?? '')])]],
+    ], `Hasil ${m.name} ${d.period.name}.xlsx`);
+  },
+  async r360() {
+    const j = await api('all360', { periodId: S.periodId });
+    const I = window.Instrument360;
+    const rows = j.targets.map((t) => {
+      const rep = Interpret360.interpret({ name: t.name, nickname: t.nickname, position: t.position, level: t.level }, t.responses, { thresholds: j.thresholds });
+      return [t.nik, t.name, t.position, t.department, t.done, t.assigned, rep.overall, rep.n ? rep.overallStatus : '-', ...rep.dims.map((d) => d.avg), rep.n ? rep.dna.style : '-', rep.n ? rep.dna.potential : '-'];
+    });
+    saveWb([
+      ['Rekap 360', [['NIK', 'Nama', 'Jabatan', 'Departemen', 'Evaluator Selesai', 'Total Evaluator', 'Skor Keseluruhan', 'Status', ...I.DIMENSIONS.map((d) => d.name), 'Leadership Style', 'Potential'], ...rows]],
+      ['Instrumen', [['Kode', 'Dimensi', 'Pernyataan'], ...I.ITEMS.map((i) => [i.id, I.DIMENSIONS.find((d) => d.key === i.dim).name, i.text]), ...I.OPEN_QUESTIONS.map((o) => [o.id, 'Pertanyaan Terbuka', o.text])], [6, 24, 90]],
+    ], `Rekap Penilaian 360 ${j.periodName}.xlsx`);
+  },
+  async pdf(el) {
+    const raw = await api('report360', { periodId: S.periodId, targetId: el.dataset.tid });
+    if (!raw.responses.length) throw new Error('Belum ada penilaian untuk karyawan ini');
+    const rep = buildReport(raw);
+    const doc = Pdf360.build(rep, { company: raw.company, minEvaluators: raw.minEvaluators });
+    doc.save(safeName(`Executive 360 Leadership Report ${raw.target.name} ${raw.periodName}.pdf`));
+  },
+};
+document.addEventListener('click', async (e) => {
+  const el = e.target.closest('[data-dl]');
+  if (!el) return;
+  e.preventDefault();
+  busy(true, 'Menyiapkan file...');
+  try { await DL[el.dataset.dl](el); toast('File berhasil dibuat'); } catch (er) { toast(er.message, 1); } finally { busy(false); }
+});

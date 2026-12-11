@@ -1,3 +1,4 @@
+(function () {
 // Instrumen Penilaian 360° (Bawahan -> Atasan)
 // Direkonstruksi dari pola laporan "Executive 360 Leadership Report":
 // 6 dimensi, tiap dimensi 5 perilaku, skala Likert 1-5, plus 3 pertanyaan terbuka.
@@ -370,4 +371,6 @@ const STYLES = {
   'INO+PD': 'Growth-Oriented Coach',
 };
 
-module.exports = { SCALE, DIMENSIONS, ITEMS, OPEN_QUESTIONS, RELATIONS, THEMES, STYLES };
+const Instrument360 = { SCALE, DIMENSIONS, ITEMS, OPEN_QUESTIONS, RELATIONS, THEMES, STYLES };
+if (typeof module !== "undefined") module.exports = Instrument360; else window.Instrument360 = Instrument360;
+})();
