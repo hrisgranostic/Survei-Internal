@@ -1,0 +1,20 @@
+{
+  "name": "survei-kepuasan-karyawan",
+  "version": "1.0.0",
+  "description": "Aplikasi survei kepuasan karyawan (HR, GA, IT) + penilaian 360 derajat",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "chart.js": "^4.6.3",
+    "exceljs": "^4.4.0",
+    "express": "^5.3.0",
+    "pdfkit": "^0.21.0"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "private": true
+}
